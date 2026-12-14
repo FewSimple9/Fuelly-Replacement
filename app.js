@@ -3,7 +3,7 @@
 
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  var VERSION = 5;
+  var VERSION = '1.1';  // small change: 1.1.1, medium: 1.2, big: 2.0 (also bump CACHE in sw.js)
   var TITLES = { log: 'Log fill-up', history: 'History', stats: 'Stats', data: 'Backup and data' };
 
   // ---------- helpers ----------
@@ -259,7 +259,7 @@
 
   function renderStats() {
     var fills = vf(), s = Calc.stats(fills, todayStr());
-    if (!fills.length) { main.innerHTML = '<div class="empty">Stats appear after your first fill-ups.<br>MPG needs two full-tank fill-ups.</div>'; return; }
+    if (!fills.length) { main.innerHTML = '<div class="empty">Stats appear after your first fill-ups.<br>MPG needs two full-tank fill-ups.</div>' + '<p class="muted" style="text-align:center;font-size:12px;margin-top:18px">Version ' + VERSION + '</p>'; return; }
     var none = '<div class="v">--</div>';
     function tile(k, v, sub, wide) { return '<div class="tile' + (wide ? ' wide' : '') + '"><div class="k">' + k + '</div>' + v + (sub ? '<div class="s">' + sub + '</div>' : '') + '</div>'; }
     var html = '<div class="tiles">';
@@ -277,7 +277,7 @@
       '</div><div class="readout" id="ro1">Tap the chart for details</div><div id="c1"></div>' +
       '<div class="legend"><span><i></i>MPG per fill</span><span><i class="d"></i>Rolling average (5)</span></div></div>';
     html += '<div class="card"><h2>Fuel spend by month</h2><div class="readout" id="ro2">' + MONTHS_LONG[+todayStr().slice(5, 7) - 1] + ': ' + money(s.thisMonth) + '</div><div id="c2"></div></div>';
-    main.innerHTML = html;
+    main.innerHTML = html + '<p class="muted" style="text-align:center;font-size:12px;margin-top:18px">Version ' + VERSION + '</p>';
     chartData = { segs: Calc.analyze(fills).segments, months: s.months };
     $('rng').addEventListener('click', function (e) {
       var b = e.target.closest('button'); if (!b) return;
@@ -376,7 +376,7 @@
       '<button class="btn secondary" id="paste">Paste spreadsheet rows</button></div>' +
       '<div class="card"><h2>Storage</h2><p class="muted" id="persist" style="margin:0">Checking...</p></div>' +
       '<div class="card"><h2>Danger zone</h2><button class="btn danger" id="wipe">Erase all data on this phone</button></div>' +
-      '<p class="muted" style="text-align:center">Works offline. Version ' + VERSION + '.</p>';
+      '<p class="muted" style="text-align:center">Works offline. Version ' + VERSION + '</p>';
     $('vname').addEventListener('change', function (e) { vehicle().name = e.target.value.trim() || 'My car'; save(); setHeader(); });
     $('exp-json').addEventListener('click', exportJSON);
     $('exp-csv').addEventListener('click', exportCSV);
