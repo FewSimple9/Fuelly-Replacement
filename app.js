@@ -3,6 +3,7 @@
 
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  var VERSION = 5;
   var TITLES = { log: 'Log fill-up', history: 'History', stats: 'Stats', data: 'Backup and data' };
 
   // ---------- helpers ----------
@@ -28,7 +29,7 @@
   // ---------- storage: IndexedDB, mirrored to localStorage ----------
   var state = null;
   function defaultState() {
-    return { v: 1, vehicles: [{ id: 'v1', name: 'My car' }], vehicleId: 'v1', fills: [], meta: { lastBackup: null, changes: 0 }, updatedAt: 0 };
+    return { v: 1, vehicles: [{ id: 'v1', name: 'My car' }], vehicleId: 'v1', fills: [], meta: { lastBackup: null, changes: 0 }, sync: { url: '', token: '', dirty: false, last: null, count: null, error: null }, updatedAt: 0 };
   }
   function openDB() {
     return new Promise(function (res, rej) {
@@ -62,6 +63,7 @@
       var best = [db, ls].filter(Boolean).sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); })[0];
       state = best || defaultState();
       if (!state.meta) state.meta = { lastBackup: null, changes: 0 };
+      if (!state.sync) state.sync = defaultState().sync;
     });
   }
   function save() {
@@ -70,7 +72,7 @@
     idbSet('state', snap).catch(function () { });
     try { localStorage.setItem('mpg-state', JSON.stringify(snap)); } catch (e) { }
   }
-  function changed() { state.meta.changes = (state.meta.changes || 0) + 1; save(); }
+  function changed() { state.meta.changes = (state.meta.changes || 0) + 1; if (state.sync.url) state.sync.dirty = true; save(); scheduleSync(); }
 
   function vehicle() { return state.vehicles.filter(function (v) { return v.id === state.vehicleId; })[0] || state.vehicles[0]; }
   function vf() { return state.fills.filter(function (f) { return f.vehicleId === state.vehicleId; }); }
@@ -363,12 +365,18 @@
       '<div class="card"><h2>Back up</h2><p class="muted" style="margin-top:0">' + state.fills.length + ' fill-ups stored on this phone. Last backup: ' + lbText + '. ' +
       'Save the file to the Files app or iCloud Drive from the share sheet.</p>' +
       '<button class="btn" id="exp-json">Export backup (JSON)</button><button class="btn secondary" id="exp-csv">Export spreadsheet (CSV)</button></div>' +
+      '<div class="card"><h2>Automatic backup to server</h2><p class="muted" style="margin-top:0">Uploads your data to your Unraid server whenever you open the app or save a fill-up and the server is reachable. If it is not (away from home, VPN on), it quietly tries again later.</p>' +
+      '<label class="field"><span class="lab">Server address</span><input type="text" id="s-url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://tower.example.net:8787" value="' + esc(state.sync.url) + '"></label>' +
+      '<label class="field"><span class="lab">Token</span><input type="password" id="s-tok" autocapitalize="off" autocorrect="off" autocomplete="off" value="' + esc(state.sync.token) + '"></label>' +
+      '<p class="muted" id="sync-status"></p>' +
+      '<button class="btn" id="s-save">Save and back up now</button><button class="btn secondary" id="s-restore">Restore from server</button>' +
+      (syncConfigured() ? '<button class="btn secondary" id="s-off">Turn off</button>' : '') + '</div>' +
       '<div class="card"><h2>Import</h2><p class="muted" style="margin-top:0">Restore a JSON backup, or import fill-ups from a CSV file (for example an export from Fuelly or a spreadsheet saved as CSV).</p>' +
       '<input type="file" id="file" hidden><button class="btn" id="pick">Choose file</button>' +
       '<button class="btn secondary" id="paste">Paste spreadsheet rows</button></div>' +
       '<div class="card"><h2>Storage</h2><p class="muted" id="persist" style="margin:0">Checking...</p></div>' +
       '<div class="card"><h2>Danger zone</h2><button class="btn danger" id="wipe">Erase all data on this phone</button></div>' +
-      '<p class="muted" style="text-align:center">Works offline. Nothing leaves this phone.</p>';
+      '<p class="muted" style="text-align:center">Works offline. Version ' + VERSION + '.</p>';
     $('vname').addEventListener('change', function (e) { vehicle().name = e.target.value.trim() || 'My car'; save(); setHeader(); });
     $('exp-json').addEventListener('click', exportJSON);
     $('exp-csv').addEventListener('click', exportCSV);
@@ -376,6 +384,10 @@
     $('file').addEventListener('change', onFile);
     $('paste').addEventListener('click', openPaste);
     $('wipe').addEventListener('click', wipe);
+    $('s-save').addEventListener('click', saveSync);
+    $('s-restore').addEventListener('click', restoreFromServer);
+    if ($('s-off')) $('s-off').addEventListener('click', turnOffSync);
+    updateSyncStatus();
     if (navigator.storage && navigator.storage.persisted) {
       navigator.storage.persisted().then(function (p) {
         $('persist').textContent = p ? 'Protected: the browser will not clear this data automatically. Still keep backups.' :
@@ -400,9 +412,73 @@
     return p;
   }
 
+  function backupData() {
+    return { app: 'mpg-tracker', version: 1, exportedAt: new Date().toISOString(), vehicles: state.vehicles, vehicleId: state.vehicleId, fills: state.fills };
+  }
+
+  // ---------- automatic backup to the Unraid server ----------
+  var syncing = false, syncTimer;
+  function syncConfigured() { return !!(state.sync && state.sync.url && state.sync.token); }
+  function scheduleSync() { if (!syncConfigured()) return; clearTimeout(syncTimer); syncTimer = setTimeout(function () { syncNow(false); }, 2500); }
+  function api(path, o) {
+    var c = new AbortController(), t = setTimeout(function () { c.abort(); }, o.timeout || 5000);
+    return fetch(state.sync.url.replace(/\/+$/, '') + path, { method: o.method || 'GET', cache: 'no-store', signal: c.signal, body: o.body,
+      headers: Object.assign({ Authorization: 'Bearer ' + state.sync.token }, o.body ? { 'Content-Type': 'application/json' } : {}) })
+      .then(function (r) { clearTimeout(t); return r; }, function (e) { clearTimeout(t); throw e; });
+  }
+  function syncError(e) {
+    if (e && e.name === 'AbortError') return 'server not reachable';
+    if (e && /fetch|network|load failed/i.test(e.message)) return 'server not reachable';
+    return (e && e.message) || 'failed';
+  }
+  function syncNow(manual) {
+    if (!syncConfigured() || syncing) return Promise.resolve(false);
+    if (!manual && !state.sync.dirty) return Promise.resolve(true);
+    syncing = true;
+    return api('/backup', { method: 'PUT', body: JSON.stringify(backupData()), timeout: manual ? 10000 : 5000 }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error(r.status === 401 ? 'wrong token' : r.status === 409 ? 'server kept its copy because this phone has no fill-ups (use Restore from server)' : 'server error ' + r.status);
+        state.sync.dirty = false; state.sync.last = Date.now(); state.sync.count = j.fills; state.sync.error = null;
+        state.meta.lastBackup = Date.now(); state.meta.changes = 0; save();
+        if (manual) toast('Backed up to server.');
+        return true;
+      });
+    }).catch(function (e) {
+      state.sync.error = syncError(e); save(); if (manual) toast('Backup failed: ' + state.sync.error + '.'); return false;
+    }).then(function (ok) { syncing = false; updateSyncStatus(); return ok; });
+  }
+  function updateSyncStatus() {
+    var el = $('sync-status'); if (!el) return;
+    var s = state.sync;
+    if (!syncConfigured()) { el.textContent = 'Not set up.'; return; }
+    el.textContent = (s.last ? 'Last uploaded ' + new Date(s.last).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) +
+      ' (' + s.count + ' fill-ups).' : 'Not uploaded yet.') + (s.dirty ? ' Changes waiting to upload.' : '') + (s.error ? ' Last attempt: ' + s.error + '.' : '');
+  }
+  function saveSync() {
+    var url = $('s-url').value.trim(), tok = $('s-tok').value.trim();
+    if (!url || !tok) { toast('Enter the server address and token.'); return; }
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+    if (location.protocol === 'https:' && /^http:/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(url)) {
+      toast('This app is served over https, so the server address must start with https://'); return;
+    }
+    state.sync.url = url; state.sync.token = tok; state.sync.dirty = true; state.sync.error = null; save();
+    syncNow(true).then(renderData);
+  }
+  function restoreFromServer() {
+    if (!syncConfigured()) { toast('Set up the server first.'); return; }
+    api('/backup', { timeout: 10000 }).then(function (r) {
+      if (r.status === 404) { toast('The server has no backup yet.'); return; }
+      if (!r.ok) { toast(r.status === 401 ? 'Wrong token.' : 'Server error ' + r.status + '.'); return; }
+      return r.json().then(function (obj) { openJsonImport(obj); });
+    }).catch(function (e) { toast('Could not reach the server.'); });
+  }
+  function turnOffSync() {
+    if (!confirm('Stop automatic backups? Backups already on the server are kept.')) return;
+    state.sync = defaultState().sync; save(); renderData();
+  }
+
   function exportJSON() {
-    var data = { app: 'mpg-tracker', version: 1, exportedAt: new Date().toISOString(), vehicles: state.vehicles, vehicleId: state.vehicleId, fills: state.fills };
-    saveFile('mpg-backup-' + stamp() + '.json', JSON.stringify(data, null, 1), 'application/json').then(function (ok) {
+    saveFile('mpg-backup-' + stamp() + '.json', JSON.stringify(backupData(), null, 1), 'application/json').then(function (ok) {
       if (ok) { state.meta.lastBackup = Date.now(); state.meta.changes = 0; save(); toast('Backup saved.'); renderData(); }
     });
   }
@@ -531,7 +607,7 @@
   function wipe() {
     if (!confirm('Erase all fill-ups on this phone? Export a backup first if you want to keep them.')) return;
     if (!confirm('This cannot be undone. Erase everything?')) return;
-    var name = vehicle().name; state = defaultState(); state.vehicles[0].name = name;
+    var name = vehicle().name, sy = state.sync; state = defaultState(); state.vehicles[0].name = name; state.sync = sy; state.sync.dirty = false;
     ui.form = blankForm(); ui.editing = null; ui.calcField = null; save(); toast('All data erased.'); renderData();
   }
 
@@ -552,11 +628,13 @@
     var g = e.target.closest('[data-go]'); if (g) return go(g.getAttribute('data-go'));
     var ed = e.target.closest('[data-edit]'); if (ed) return openEdit(ed.getAttribute('data-edit'));
   });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') syncNow(false); });
+  window.addEventListener('online', function () { syncNow(false); });
   var rz; window.addEventListener('resize', function () { clearTimeout(rz); rz = setTimeout(function () { if (ui.tab === 'stats') drawCharts(); }, 150); });
 
   // ---------- start ----------
   load().then(function () {
-    go('log');
+    go('log'); syncNow(false);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () { });
   });
   if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); });

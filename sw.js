@@ -1,4 +1,4 @@
-var CACHE = 'mpg-v4';
+var CACHE = 'mpg-v5';
 var ASSETS = ['./', 'index.html', 'style.css', 'calc.js', 'csv.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
